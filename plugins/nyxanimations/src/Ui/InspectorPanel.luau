@@ -5,6 +5,9 @@
 local TimelineState = require(script.Parent.Parent.Domain.TimelineState)
 local Theme = require(script.Parent.Parent.Theme)
 local Components = require(script.Parent.Components)
+local RigStudioSection = require(script.Parent.RigStudioSection)
+
+export type InspectorMode = "selection" | "rig" | "clip"
 
 export type SavedClipEntry = {
 	name: string,
@@ -22,13 +25,14 @@ export type InspectorActions = {
 	exportClip: () -> (),
 	listSavedClips: () -> { SavedClipEntry },
 	loadSavedClip: (sequence: KeyframeSequence) -> (),
-	onClipModeChanged: (() -> ())?,
+	rigStudio: RigStudioSection.RigStudioActions,
+	onModeChanged: (() -> ())?,
 }
 
 export type InspectorPanel = {
 	root: Frame,
-	setForceClipMode: (self: InspectorPanel, forceClip: boolean, skipRefresh: boolean?) -> (),
-	isShowingClip: (self: InspectorPanel) -> boolean,
+	setMode: (self: InspectorPanel, mode: InspectorMode, skipRefresh: boolean?) -> (),
+	getEffectiveMode: (self: InspectorPanel) -> InspectorMode,
 	refresh: (self: InspectorPanel) -> (),
 	destroy: (self: InspectorPanel) -> (),
 }
@@ -99,37 +103,71 @@ function InspectorPanel.new(
 	headerLeftLayout.SortOrder = Enum.SortOrder.LayoutOrder
 	headerLeftLayout.Parent = headerLeft
 
-	local headerClipIcon, _setHeaderIconColor = Components.createIcon("clip", Theme.Accent, 14)
+	local headerClipIcon, _setHeaderClipColor = Components.createIcon("clip", Theme.Accent, 14)
 	headerClipIcon.LayoutOrder = 1
 	headerClipIcon.Visible = false
 	headerClipIcon.Parent = headerLeft
+
+	local headerRigIcon, _setHeaderRigColor = Components.createIcon("rig", Theme.Accent, 14)
+	headerRigIcon.LayoutOrder = 1
+	headerRigIcon.Visible = false
+	headerRigIcon.Parent = headerLeft
 
 	local headerTitle = Components.createLabel("HeaderTitle", "INSPECTOR", 11, Theme.TextMuted, 2)
 	headerTitle.Size = UDim2.new(1, -20, 1, 0)
 	headerTitle.Parent = headerLeft
 
-	local forceClipMode = false
+	local currentMode: InspectorMode = "selection"
 	local panel = {} :: InspectorPanel
 	panel.root = root
+
+	local headerButtons = Instance.new("Frame")
+	headerButtons.Name = "HeaderButtons"
+	headerButtons.AnchorPoint = Vector2.new(1, 0.5)
+	headerButtons.Position = UDim2.fromScale(1, 0.5)
+	headerButtons.Size = UDim2.fromScale(0, 1)
+	headerButtons.AutomaticSize = Enum.AutomaticSize.X
+	headerButtons.BackgroundTransparency = 1
+	headerButtons.Parent = header
+
+	local headerBtnLayout = Instance.new("UIListLayout")
+	headerBtnLayout.FillDirection = Enum.FillDirection.Horizontal
+	headerBtnLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+	headerBtnLayout.Padding = UDim.new(0, 4)
+	headerBtnLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	headerBtnLayout.Parent = headerButtons
+
+	local rigModeBtn = Components.createIconButton({
+		name = "RigModeToggle",
+		icon = "rig",
+		height = 20,
+		pill = true,
+		layoutOrder = 1,
+		onClick = function()
+			currentMode = if currentMode == "rig" then "selection" else "rig"
+			panel:refresh()
+			if actions.onModeChanged ~= nil then
+				actions.onModeChanged()
+			end
+		end,
+	})
+	rigModeBtn.button.Parent = headerButtons
 
 	local clipModeBtn = Components.createIconButton({
 		name = "ClipModeToggle",
 		icon = "clip",
-		text = "Clip",
 		height = 20,
-		textSize = 10,
 		pill = true,
+		layoutOrder = 2,
 		onClick = function()
-			forceClipMode = not forceClipMode
+			currentMode = if currentMode == "clip" then "selection" else "clip"
 			panel:refresh()
-			if actions.onClipModeChanged ~= nil then
-				actions.onClipModeChanged()
+			if actions.onModeChanged ~= nil then
+				actions.onModeChanged()
 			end
 		end,
 	})
-	clipModeBtn.button.AnchorPoint = Vector2.new(1, 0.5)
-	clipModeBtn.button.Position = UDim2.fromScale(1, 0.5)
-	clipModeBtn.button.Parent = header
+	clipModeBtn.button.Parent = headerButtons
 
 	local headerDivider = Components.createHairline("HeaderDivider", false)
 	headerDivider.Position = UDim2.fromOffset(1, 31)
@@ -639,43 +677,56 @@ function InspectorPanel.new(
 		table.insert(cleanupCallbacks, resetRigBtn.destroy)
 	end
 
-	function panel.setForceClipMode(self: InspectorPanel, forceClip: boolean, skipRefresh: boolean?)
-		if forceClipMode == forceClip then
+	function panel.setMode(self: InspectorPanel, mode: InspectorMode, skipRefresh: boolean?)
+		if currentMode == mode then
 			return
 		end
-		forceClipMode = forceClip
+		currentMode = mode
 		if not skipRefresh then
 			self:refresh()
 		end
 	end
 
-	function panel.isShowingClip(_self: InspectorPanel): boolean
+	function panel.getEffectiveMode(_self: InspectorPanel): InspectorMode
+		if currentMode == "rig" then
+			return "rig"
+		end
+		if currentMode == "clip" then
+			return "clip"
+		end
 		local hasSelection = state:getSelectedKeyframe() ~= nil or state.selectedJointId ~= nil
-		return forceClipMode or not hasSelection
+		return if hasSelection then "selection" else "clip"
 	end
 
-	function panel.refresh(_self: InspectorPanel)
+	function panel.refresh(self: InspectorPanel)
 		clearBody()
-		local selectedKf = state:getSelectedKeyframe()
-		local hasSelection = selectedKf ~= nil or state.selectedJointId ~= nil
-		local showingClip = forceClipMode or not hasSelection
+		local effective = self:getEffectiveMode()
 
-		headerClipIcon.Visible = showingClip
-		clipModeBtn.button.Visible = hasSelection
-		clipModeBtn.setActive(forceClipMode)
-		clipModeBtn.setText(if forceClipMode then "Sel" else "Clip")
+		headerRigIcon.Visible = effective == "rig"
+		headerClipIcon.Visible = effective == "clip"
+		rigModeBtn.setActive(effective == "rig")
+		clipModeBtn.setActive(effective == "clip")
 
-		if showingClip then
+		if effective == "rig" then
+			headerTitle.Text = "RIG STUDIO"
+			RigStudioSection.render(scroll, state, actions.rigStudio, function(fn: () -> ())
+				table.insert(cleanupCallbacks, fn)
+			end)
+		elseif effective == "clip" then
 			renderClipInspector()
-		elseif selectedKf ~= nil then
-			renderKeyframeInspector(selectedKf)
-		elseif state.selectedJointId ~= nil then
-			renderJointInspector(state.selectedJointId)
+		else
+			local selectedKf = state:getSelectedKeyframe()
+			if selectedKf ~= nil then
+				renderKeyframeInspector(selectedKf)
+			elseif state.selectedJointId ~= nil then
+				renderJointInspector(state.selectedJointId)
+			end
 		end
 	end
 
 	function panel.destroy(_self: InspectorPanel)
 		clearBody()
+		rigModeBtn.destroy()
 		clipModeBtn.destroy()
 		root:Destroy()
 	end

@@ -8,8 +8,11 @@ local Selection = game:GetService("Selection")
 
 local RigScanner = require(script.Parent.Parent.Domain.RigScanner)
 local TimelineState = require(script.Parent.Parent.Domain.TimelineState)
+local RigControlConfig = require(script.Parent.Parent.Domain.RigControlConfig)
 local RigController = require(script.Parent.Parent.Studio.RigController)
 local PoseGizmo = require(script.Parent.Parent.Studio.PoseGizmo)
+local ControlViewport = require(script.Parent.Parent.Studio.ControlViewport)
+local RigConfigStore = require(script.Parent.Parent.Studio.RigConfigStore)
 local ClipSerializer = require(script.Parent.Parent.Studio.ClipSerializer)
 local Theme = require(script.Parent.Parent.Theme)
 local Components = require(script.Parent.Components)
@@ -100,6 +103,9 @@ function MainPanel.new(parent: Instance, pluginObj: Plugin?): MainPanel
 	local isWidgetVisible = false
 	local isFocusingFromTree = false
 	local statusNoticeIsError = false
+	local rigControlSet: RigControlConfig.RigControlSet? = nil
+	local selectedControlId: string? = nil
+	local rigControlsVisible = true
 
 	local emptyState: EmptyState.EmptyState
 	local inspectorPanel: InspectorPanel.InspectorPanel
@@ -213,11 +219,29 @@ function MainPanel.new(parent: Instance, pluginObj: Plugin?): MainPanel
 		end
 	end
 
+	local controlViewport: ControlViewport.ControlViewport
+
+	local function syncControlViewport()
+		if controlViewport == nil then
+			return
+		end
+		local shouldShow = isWidgetVisible and rigControlsVisible and not state.isPlaying and state.rigInfo ~= nil
+		controlViewport:render(state.rigInfo, rigControlSet, selectedControlId, shouldShow)
+	end
+
 	local poseGizmo = PoseGizmo.new(rigController, function()
 		state:setPlaying(false)
-	end, function(jointId: string, committed: boolean)
+	end, function(jointIds: { string }, committed: boolean)
 		if committed and state.autoKey then
-			captureJointKeyframe(jointId)
+			if #jointIds > 1 then
+				state:beginHistoryBatch()
+				for _, jid in jointIds do
+					captureJointKeyframe(jid)
+				end
+				state:commitHistoryBatch()
+			elseif #jointIds == 1 then
+				captureJointKeyframe(jointIds[1])
+			end
 		elseif inspectorPanel ~= nil then
 			inspectorPanel:refresh()
 		end
@@ -228,9 +252,75 @@ function MainPanel.new(parent: Instance, pluginObj: Plugin?): MainPanel
 			poseGizmo:setTarget(nil, state.gizmoMode, false)
 			return
 		end
+
 		local selectedJoint = if state.selectedJointId ~= nil then state:getJointById(state.selectedJointId) else nil
-		poseGizmo:setTarget(selectedJoint, state.gizmoMode, true)
+		if selectedJoint == nil then
+			poseGizmo:setTarget(nil, state.gizmoMode, false)
+			return
+		end
+
+		local selectedCtrl = if rigControlSet ~= nil
+			then RigControlConfig.findControlById(rigControlSet, selectedControlId)
+			else nil
+		local ctrlOwnsJoint = selectedCtrl ~= nil and selectedCtrl.jointIds[1] == selectedJoint.id
+
+		if ctrlOwnsJoint and selectedCtrl ~= nil and selectedCtrl.locked then
+			poseGizmo:setTarget(nil, state.gizmoMode, false)
+			return
+		end
+
+		local extraJoints: { RigScanner.JointInfo }? = nil
+		if ctrlOwnsJoint and selectedCtrl ~= nil and #selectedCtrl.jointIds > 1 then
+			local extras: { RigScanner.JointInfo } = {}
+			for i = 2, #selectedCtrl.jointIds do
+				local extra = state:getJointById(selectedCtrl.jointIds[i])
+				if extra ~= nil then
+					table.insert(extras, extra)
+				end
+			end
+			if #extras > 0 then
+				extraJoints = extras
+			end
+		end
+
+		poseGizmo:setTarget(selectedJoint, state.gizmoMode, true, extraJoints)
 	end
+
+	local function selectRigControl(controlId: string)
+		if rigControlSet == nil then
+			return
+		end
+		local ctrl = RigControlConfig.findControlById(rigControlSet, controlId)
+		if ctrl == nil then
+			return
+		end
+		if ctrl.locked then
+			selectedControlId = controlId
+			controlViewport:setSelectedControl(controlId)
+			syncGizmoTarget()
+			setNotice(string.format("Control '%s' está bloqueado.", ctrl.name), false)
+			if inspectorPanel ~= nil and inspectorPanel:getEffectiveMode() == "rig" then
+				inspectorPanel:refresh()
+			end
+			return
+		end
+
+		selectedControlId = controlId
+		controlViewport:setSelectedControl(controlId)
+		setNotice(string.format("Control '%s' seleccionado.", ctrl.name), false)
+		if #ctrl.jointIds > 0 then
+			state:selectJoint(ctrl.jointIds[1])
+		else
+			syncGizmoTarget()
+			if inspectorPanel ~= nil then
+				inspectorPanel:refresh()
+			end
+		end
+	end
+
+	controlViewport = ControlViewport.new(function(controlId: string)
+		selectRigControl(controlId)
+	end)
 
 	local function syncSelectionCandidate()
 		if state.rigInfo ~= nil then
@@ -262,6 +352,9 @@ function MainPanel.new(parent: Instance, pluginObj: Plugin?): MainPanel
 		end
 
 		rigController:bind(rigInfo)
+		local savedControls = RigConfigStore.load(pluginObj, rigInfo)
+		rigControlSet = if savedControls ~= nil then savedControls else RigConfigStore.createDefaultForRig(rigInfo)
+		selectedControlId = nil
 		state:setRig(rigInfo, nil)
 
 		local function handleRigRemoved()
@@ -269,6 +362,9 @@ function MainPanel.new(parent: Instance, pluginObj: Plugin?): MainPanel
 				clearRigWatchers()
 				stopPlaybackLoop()
 				poseGizmo:setTarget(nil, state.gizmoMode, false)
+				rigControlSet = nil
+				selectedControlId = nil
+				controlViewport:setVisible(false)
 				rigController:bind(nil)
 				state:setRig(nil, "El rig activo fue eliminado o desconectado de la escena.")
 				syncSelectionCandidate()
@@ -288,6 +384,9 @@ function MainPanel.new(parent: Instance, pluginObj: Plugin?): MainPanel
 			clearRigWatchers()
 			stopPlaybackLoop()
 			poseGizmo:setTarget(nil, state.gizmoMode, false)
+			rigControlSet = nil
+			selectedControlId = nil
+			controlViewport:setVisible(false)
 			rigController:bind(nil)
 			statusNoticeIsError = false
 			state:setRig(nil, nil)
@@ -295,19 +394,42 @@ function MainPanel.new(parent: Instance, pluginObj: Plugin?): MainPanel
 		end,
 		onUndo = performUndo,
 		onRedo = performRedo,
+		onOpenRigStudio = function()
+			local isNarrow = root.AbsoluteSize.X < MEDIUM_BREAKPOINT
+			if isNarrow then
+				activeTab = "inspector"
+				inspectorPanel:setMode("rig")
+				updateResponsiveLayout()
+			else
+				if not state.inspectorOpen then
+					inspectorPanel:setMode("rig", true)
+					state:setInspectorOpen(true)
+					inspectorPanel:refresh()
+				else
+					local nextMode: InspectorPanel.InspectorMode = if inspectorPanel:getEffectiveMode() == "rig"
+						then "selection"
+						else "rig"
+					inspectorPanel:setMode(nextMode)
+				end
+			end
+			transportBar:refresh()
+		end,
 		onOpenClip = function()
 			local isNarrow = root.AbsoluteSize.X < MEDIUM_BREAKPOINT
 			if isNarrow then
 				activeTab = "inspector"
-				inspectorPanel:setForceClipMode(true)
+				inspectorPanel:setMode("clip")
 				updateResponsiveLayout()
 			else
 				if not state.inspectorOpen then
-					inspectorPanel:setForceClipMode(true, true)
+					inspectorPanel:setMode("clip", true)
 					state:setInspectorOpen(true)
 					inspectorPanel:refresh()
 				else
-					inspectorPanel:setForceClipMode(not inspectorPanel:isShowingClip())
+					local nextMode: InspectorPanel.InspectorMode = if inspectorPanel:getEffectiveMode() == "clip"
+						then "selection"
+						else "clip"
+					inspectorPanel:setMode(nextMode)
 				end
 			end
 			transportBar:refresh()
@@ -315,13 +437,21 @@ function MainPanel.new(parent: Instance, pluginObj: Plugin?): MainPanel
 		onSaveClip = function()
 			performSaveClip()
 		end,
+		isRigStudioActive = function(): boolean
+			if inspectorPanel == nil then
+				return false
+			end
+			local isNarrow = root.AbsoluteSize.X < MEDIUM_BREAKPOINT
+			local inspectorVisible = if isNarrow then activeTab == "inspector" else state.inspectorOpen
+			return inspectorVisible and inspectorPanel:getEffectiveMode() == "rig"
+		end,
 		isClipViewActive = function(): boolean
 			if inspectorPanel == nil then
 				return false
 			end
 			local isNarrow = root.AbsoluteSize.X < MEDIUM_BREAKPOINT
 			local inspectorVisible = if isNarrow then activeTab == "inspector" else state.inspectorOpen
-			return inspectorVisible and inspectorPanel:isShowingClip()
+			return inspectorVisible and inspectorPanel:getEffectiveMode() == "clip"
 		end,
 	})
 
@@ -468,7 +598,142 @@ function MainPanel.new(parent: Instance, pluginObj: Plugin?): MainPanel
 			return entries
 		end,
 		loadSavedClip = performLoadClip,
-		onClipModeChanged = function()
+		rigStudio = {
+			getControlSet = function(): RigControlConfig.RigControlSet?
+				return rigControlSet
+			end,
+			getSelectedControlId = function(): string?
+				return selectedControlId
+			end,
+			areControlsVisible = function(): boolean
+				return rigControlsVisible
+			end,
+			setControlsVisible = function(visible: boolean)
+				rigControlsVisible = visible
+				syncControlViewport()
+				inspectorPanel:refresh()
+			end,
+			selectControl = selectRigControl,
+			toggleGroupVisible = function(groupName: string)
+				if rigControlSet == nil then
+					return
+				end
+				rigControlSet.hiddenGroups[groupName] = not rigControlSet.hiddenGroups[groupName]
+				syncControlViewport()
+				inspectorPanel:refresh()
+			end,
+			mutateControl = function(controlId: string, mutator: (control: RigControlConfig.RigControl) -> ())
+				if rigControlSet == nil then
+					return
+				end
+				local ctrl = RigControlConfig.findControlById(rigControlSet, controlId)
+				if ctrl == nil then
+					return
+				end
+				mutator(ctrl)
+				syncControlViewport()
+				syncGizmoTarget()
+				inspectorPanel:refresh()
+			end,
+			addCustomControl = function()
+				local rigInfo = state.rigInfo
+				if rigInfo == nil or rigControlSet == nil or #rigInfo.joints == 0 then
+					return
+				end
+				local targetJoint = if state.selectedJointId ~= nil
+					then state:getJointById(state.selectedJointId)
+					else nil
+				if targetJoint == nil then
+					targetJoint = rigInfo.joints[1]
+				end
+				if targetJoint == nil then
+					return
+				end
+				local created = RigControlConfig.createCustomControl(rigControlSet, {
+					id = targetJoint.id,
+					name = targetJoint.name,
+					part0Name = targetJoint.part0.Name,
+					part1Name = targetJoint.part1.Name,
+					parentId = targetJoint.parentId,
+					hasChildren = targetJoint.hasChildren,
+				}, nil)
+				selectedControlId = created.id
+				syncControlViewport()
+				syncGizmoTarget()
+				setNotice(string.format("Control '%s' añadido.", created.name), false)
+				inspectorPanel:refresh()
+			end,
+			removeControl = function(controlId: string)
+				if rigControlSet == nil then
+					return
+				end
+				if RigControlConfig.removeControl(rigControlSet, controlId) then
+					if selectedControlId == controlId then
+						selectedControlId = nil
+					end
+					syncControlViewport()
+					syncGizmoTarget()
+					setNotice("Controlador eliminado.", false)
+					inspectorPanel:refresh()
+				end
+			end,
+			toggleSelectedJointBinding = function(controlId: string, jointId: string)
+				if rigControlSet == nil then
+					return
+				end
+				local ctrl = RigControlConfig.findControlById(rigControlSet, controlId)
+				if ctrl == nil then
+					return
+				end
+				if RigControlConfig.toggleJointBinding(ctrl, jointId) then
+					syncControlViewport()
+					syncGizmoTarget()
+					inspectorPanel:refresh()
+				end
+			end,
+			saveRigConfig = function()
+				local rigInfo = state.rigInfo
+				if rigInfo == nil or rigControlSet == nil then
+					return
+				end
+				local ok, err = RigConfigStore.save(pluginObj, rigInfo, rigControlSet)
+				if not ok then
+					setNotice(err or "No se pudo guardar la configuración.", true)
+					return
+				end
+				setNotice(string.format("Configuración de rig '%s' guardada.", rigInfo.name), false)
+			end,
+			loadRigConfig = function()
+				local rigInfo = state.rigInfo
+				if rigInfo == nil then
+					return
+				end
+				local loaded, notice = RigConfigStore.load(pluginObj, rigInfo)
+				if loaded == nil then
+					setNotice(notice or "No hay configuración guardada.", true)
+					return
+				end
+				rigControlSet = loaded
+				selectedControlId = nil
+				syncControlViewport()
+				syncGizmoTarget()
+				setNotice(notice or "Configuración de controladores cargada.", false)
+				inspectorPanel:refresh()
+			end,
+			resetRigPreset = function()
+				local rigInfo = state.rigInfo
+				if rigInfo == nil then
+					return
+				end
+				rigControlSet = RigConfigStore.createDefaultForRig(rigInfo)
+				selectedControlId = nil
+				syncControlViewport()
+				syncGizmoTarget()
+				setNotice(string.format("Preset %s restaurado.", rigInfo.rigType), false)
+				inspectorPanel:refresh()
+			end,
+		},
+		onModeChanged = function()
 			transportBar:refresh()
 		end,
 	})
@@ -721,7 +986,7 @@ function MainPanel.new(parent: Instance, pluginObj: Plugin?): MainPanel
 			emptyState.root.Visible = not hasRig
 			workspaceRoot.Visible = hasRig
 			if hasRig then
-				inspectorPanel:setForceClipMode(false, true)
+				inspectorPanel:setMode("selection", true)
 				transportBar:refresh()
 				trackTree:refresh()
 				timelineView:refreshAll()
@@ -733,6 +998,7 @@ function MainPanel.new(parent: Instance, pluginObj: Plugin?): MainPanel
 			end
 			syncPlaybackLoop()
 			syncGizmoTarget()
+			syncControlViewport()
 		elseif topic == "playhead" then
 			transportBar:refresh()
 			timelineView:refreshPlayhead()
@@ -744,16 +1010,20 @@ function MainPanel.new(parent: Instance, pluginObj: Plugin?): MainPanel
 			transportBar:refresh()
 			syncPlaybackLoop()
 			syncGizmoTarget()
+			syncControlViewport()
 			if not state.isPlaying then
 				inspectorPanel:refresh()
 			end
 		elseif topic == "selection" then
 			trackTree:refreshSelection()
 			timelineView:refreshKeyframes()
-			inspectorPanel:setForceClipMode(false, true)
+			if inspectorPanel:getEffectiveMode() ~= "rig" then
+				inspectorPanel:setMode("selection", true)
+			end
 			inspectorPanel:refresh()
 			transportBar:refresh()
 			syncGizmoTarget()
+			controlViewport:setSelectedControl(selectedControlId)
 		elseif topic == "keyframes" then
 			timelineView:refreshKeyframes()
 			inspectorPanel:refresh()
@@ -826,6 +1096,7 @@ function MainPanel.new(parent: Instance, pluginObj: Plugin?): MainPanel
 			state:setPlaying(false)
 			stopPlaybackLoop()
 			poseGizmo:setTarget(nil, state.gizmoMode, false)
+			controlViewport:setVisible(false)
 			rigController:restoreRestPose()
 		else
 			syncSelectionCandidate()
@@ -834,6 +1105,7 @@ function MainPanel.new(parent: Instance, pluginObj: Plugin?): MainPanel
 				timelineView:refreshAll()
 				evaluateRigPose(false)
 				syncGizmoTarget()
+				syncControlViewport()
 			end
 		end
 	end
@@ -877,6 +1149,7 @@ function MainPanel.new(parent: Instance, pluginObj: Plugin?): MainPanel
 		end
 		table.clear(connections)
 
+		controlViewport:destroy()
 		poseGizmo:destroy()
 		rigController:destroy()
 

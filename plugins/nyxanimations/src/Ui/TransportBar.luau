@@ -11,8 +11,10 @@ export type TransportActions = {
 	onChangeRig: () -> (),
 	onUndo: () -> (),
 	onRedo: () -> (),
+	onOpenRigStudio: () -> (),
 	onOpenClip: () -> (),
 	onSaveClip: () -> (),
+	isRigStudioActive: () -> boolean,
 	isClipViewActive: () -> boolean,
 }
 
@@ -298,6 +300,18 @@ function TransportBar.new(parent: Instance, state: TimelineState.TimelineState, 
 	})
 	snapBtn.button.Parent = rightGroup
 
+	local rigStudioBtn = Components.createIconButton({
+		name = "RigStudioButton",
+		icon = "rig",
+		text = "Rig",
+		height = 24,
+		textSize = 11,
+		pill = true,
+		layoutOrder = 4,
+		onClick = actions.onOpenRigStudio,
+	})
+	rigStudioBtn.button.Parent = rightGroup
+
 	local clipBtn = Components.createIconButton({
 		name = "ClipButton",
 		icon = "clip",
@@ -305,7 +319,7 @@ function TransportBar.new(parent: Instance, state: TimelineState.TimelineState, 
 		height = 24,
 		textSize = 11,
 		pill = true,
-		layoutOrder = 4,
+		layoutOrder = 5,
 		onClick = actions.onOpenClip,
 	})
 	clipBtn.button.Parent = rightGroup
@@ -318,7 +332,7 @@ function TransportBar.new(parent: Instance, state: TimelineState.TimelineState, 
 		textSize = 11,
 		pill = true,
 		primary = false,
-		layoutOrder = 5,
+		layoutOrder = 6,
 		onClick = actions.onSaveClip,
 	})
 	saveBtn.button.Parent = rightGroup
@@ -330,7 +344,7 @@ function TransportBar.new(parent: Instance, state: TimelineState.TimelineState, 
 		height = 24,
 		textSize = 12,
 		active = state.inspectorOpen,
-		layoutOrder = 6,
+		layoutOrder = 7,
 		onClick = function()
 			state:setInspectorOpen(not state.inspectorOpen)
 		end,
@@ -395,7 +409,10 @@ function TransportBar.new(parent: Instance, state: TimelineState.TimelineState, 
 
 		snapBtn.setText(if isUltra then string.format("⊞ %dfps", state.fps) else "⊞")
 		snapBtn.setActive(state.snap)
-		snapBtn.button.Visible = isWideOrUltra
+		snapBtn.button.Visible = isUltra
+
+		rigStudioBtn.setText(if isWideOrUltra then "Rig" else nil)
+		rigStudioBtn.setActive(actions.isRigStudioActive())
 
 		clipBtn.setText(if isWideOrUltra then "Clip" else nil)
 		clipBtn.setActive(actions.isClipViewActive())
@@ -433,6 +450,7 @@ function TransportBar.new(parent: Instance, state: TimelineState.TimelineState, 
 			handle.destroy()
 		end
 		table.clear(buttonHandles)
+		rigStudioBtn.destroy()
 		clipBtn.destroy()
 		saveBtn.destroy()
 		root:Destroy()

@@ -19,7 +19,7 @@ export type ButtonOptions = {
 	onClick: (() -> ())?,
 }
 
-export type IconKind = "clip" | "save"
+export type IconKind = "clip" | "save" | "rig"
 
 export type IconButtonOptions = {
 	name: string,
@@ -423,6 +423,12 @@ function Components.createIcon(kind: IconKind, color: Color3, size: number?): (F
 		addRect("Tick1", 4, 2, 1, 3, true, 0)
 		addRect("Tick2", 9, 2, 1, 3, true, 0)
 		addRect("Dot", 6, 8, 2, 2, true, 1)
+	elseif kind == "rig" then
+		-- Anillo de controlador estilo Blender (14x14): aro circular + nodo central + 4 marcas cardinales
+		addRect("Ring", 2, 2, 10, 10, false, 5)
+		addRect("Center", 5, 5, 4, 4, true, 2)
+		addRect("TopTick", 6, 0, 2, 2, true, 0)
+		addRect("BotTick", 6, 12, 2, 2, true, 0)
 	else
 		-- Disquete / guardar minimalista (14x14): cuerpo + ranura superior + etiqueta inferior
 		addRect("Outer", 1, 1, 12, 12, false, 2)
